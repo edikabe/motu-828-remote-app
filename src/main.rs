@@ -846,6 +846,8 @@ where
     let mut theme_choice = selected_theme;
     let mut held_arrow: Option<HeldArrow> = None;
     let mut notice: Option<(String, Instant)> = None;
+    let mut panel_transition_until: Option<Instant> = None;
+    ui::set_panel_transition(false);
     draw_tui(
         &mut terminal,
         &state,
@@ -966,6 +968,9 @@ where
                                                     } else {
                                                         first_enabled_source(picker_enabled)
                                                     };
+                                                    if chosen != selected_source {
+                                                        panel_transition_until = Some(now + Duration::from_millis(350));
+                                                    }
                                                     selected_source = chosen;
                                                     enabled_sources = picker_enabled;
                                                     notice = save_last_selected_source(selected_source).err().map(|error| (Locale::current().text("SAVE_PANEL_ERROR").replace("{ERROR}", &error.to_string()), now + Duration::from_secs(2)));
@@ -1017,7 +1022,11 @@ where
                                         }
                                         Some(KeyInput::SelectSource(source)) => {
                                             let forward = source == selected_source.next();
-                                            selected_source = next_enabled_source(selected_source, forward, enabled_sources);
+                                            let next_source = next_enabled_source(selected_source, forward, enabled_sources);
+                                            if next_source != selected_source {
+                                                panel_transition_until = Some(now + Duration::from_millis(350));
+                                            }
+                                            selected_source = next_source;
                                             notice = match save_last_selected_source(selected_source) {
                                                 Ok(()) => None,
                                                 Err(error) => Some((
@@ -1109,6 +1118,16 @@ where
                 if notice.as_ref().is_some_and(|(_, expires_at)| now >= *expires_at) {
                     notice = None;
                     redraw = true;
+                }
+                if let Some(until) = panel_transition_until {
+                    if now < until {
+                        ui::set_panel_transition((until.duration_since(now).as_millis() / 70) % 2 == 0);
+                        redraw = true;
+                    } else {
+                        panel_transition_until = None;
+                        ui::set_panel_transition(false);
+                        redraw = true;
+                    }
                 }
                 if held_arrow.is_some_and(|held| !held.is_active(now)) {
                     held_arrow = None;

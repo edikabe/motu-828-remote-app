@@ -1,4 +1,13 @@
-use std::f64::consts::PI;
+use std::{
+    f64::consts::PI,
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+static PANEL_TRANSITION: AtomicBool = AtomicBool::new(false);
+
+pub fn set_panel_transition(active: bool) {
+    PANEL_TRANSITION.store(active, Ordering::Relaxed);
+}
 
 use crate::{
     command::{OutputSource, OutputState},
@@ -94,6 +103,7 @@ pub fn draw(
         source,
         state.trim.map(|trim| -i16::from(trim)),
         colors,
+        PANEL_TRANSITION.load(Ordering::Relaxed),
     );
     if !source.has_mute_mapping() && !source.supports_mono() {
         draw_front_display(frame, body, source, state.trim, state.meter, locale, colors);
@@ -220,13 +230,18 @@ fn draw_header(
     source: OutputSource,
     db: Option<i16>,
     colors: Palette,
+    transition: bool,
 ) {
     let mut spans = vec![
         Span::styled("←  ", Style::default().fg(colors.accent)),
         Span::styled(
             source.label(),
             Style::default()
-                .fg(colors.text)
+                .fg(if transition {
+                    colors.accent
+                } else {
+                    colors.text
+                })
                 .add_modifier(Modifier::BOLD),
         ),
         Span::styled("  →", Style::default().fg(colors.accent)),
