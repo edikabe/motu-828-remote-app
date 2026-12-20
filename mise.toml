@@ -19,7 +19,7 @@ run = "cargo clippy --all-targets --all-features -- -D warnings"
 
 [tasks.test]
 description = "Exécute tous les tests"
-run = "cargo test --all-targets --all-features"
+run = ["cargo test --all-targets --all-features", "python3 -B -m unittest discover -s tests"]
 
 [tasks.check]
 description = "Vérifie le formatage, lint, tests et compilation"
@@ -33,6 +33,11 @@ run = "cargo build --release && mkdir -p \"$HOME/.local/bin\" && install -m 755 
 [tasks."app:launch"]
 description = "Lance 828 Remote (ex. mise run app:launch -- up)"
 run = "cargo run --"
+
+[tasks."debug:meters"]
+description = "Compare les 66 paires des trames CueMix en lecture seule (direct ou deux traces)"
+raw = true
+run = "python3 scripts/debug_meters.py"
 
 [tasks."server:install"]
 description = "Installe et démarre le LaunchAgent du serveur (MOTU_SERIAL ou MOTU_WS_URL requis)"

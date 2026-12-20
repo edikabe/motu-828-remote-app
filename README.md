@@ -185,6 +185,23 @@ mise run ws:loop set headphones2 -60 -65
 
 La dernière commande envoie les six cibles sans attendre les réponses, puis les lit par `id`. Le nombre de cibles effectivement regroupées dépend de la vitesse de traitement. Avec une pause positive (en ms), ou pour `adjust`, le client attend chaque réponse avant de continuer. Une erreur n’annule pas les commandes déjà envoyées.
 
+## Diagnostic passif des vumètres
+
+Depuis ce dépôt, avec Python 3 et les mêmes variables `MOTU_*` que l’application :
+
+```sh
+mise run debug:meters
+# Ou hors ligne, avec deux fichiers produits par « trace --raw » :
+mise run debug:meters -- analysis/trace-sans-son.txt analysis/trace-phones2.txt
+```
+
+En direct, **Entrée** lance chaque prise de 75 trames (environ 5 s). Attendre la fin de A avant de modifier le signal, puis le stabiliser avant de lancer B. Chaque prise ouvre un client `trace --raw` distinct vers CueMix. Aucune commande audio, aucun redémarrage du serveur, aucun enregistrement sur disque. **Ctrl+C** pour arrêter.
+
+- **Avant ou après atténuation ?** Utiliser un signal faible et constant sur PHONES #2, casque retiré. Pour B, baisser uniquement son volume, sans changer la source. Refaire le test en sens inverse à niveau sûr. Chercher les octets qui suivent le réglage de manière reproductible.
+- **Sorties LINE OUT** : enceintes coupées, comparer silence (A) et signal faible envoyé uniquement vers la paire étudiée (B). Refaire séparément à gauche et à droite, puis sur une autre sortie pour distinguer les octets communs, notamment 4–5. Ne pas déduire le routage d’un simple MUTE.
+
+Le tableau compare les 132 octets des trames `17 70` : position à partir de zéro, min/médiane/max bruts et écart des médianes B−A. Les 66 paires incluent l’en-tête ; leur regroupement ne prouve pas qu’elles sont stéréo. Les paires constantes non attribuées sont masquées (ajouter `--all` après `--` pour tout voir). Sur les trois sorties connues, une valeur plus élevée signifie moins d’activité, pas un nombre de dB. Un écart proche de zéro ne suffit pas à démontrer l’absence d’un vumètre post-atténuation.
+
 ## Live protocol trace
 
 Run `mise run app:launch -- trace` to connect as a passive WebSocket client. Trace does not write CueMix parameters or sit between CueMix and the service. By default it prints every received binary frame in hexadecimal; `--raw` explicitly selects this view. For a quieter live view, use `mise run app:launch -- trace --events`: it prints five-byte parameter-event candidates (`4-byte ID + 1-byte value`), labels known IDs, and keeps unknown IDs visible. Other frame lengths are hidden in this mode. This is a heuristic for the observed protocol, not an official MOTU specification; use raw mode to inspect everything.
