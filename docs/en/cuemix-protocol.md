@@ -34,6 +34,10 @@ Three isolated captures on the user's 828 found 132-byte binary frames beginning
 
 `ff ff` was observed when a pair had no active signal; the app treats it as an empty meter. Bytes 4–5 also changed in each capture but are not assigned to an output. For non-`ff` bytes, smaller raw values produce longer bars. The UI converts the raw byte to a linear relative percentage, then provisionally estimates `dB = percentage − 100`, based on the user's observation that a 75% reading corresponded to CueMix's −25 dB. It places that estimate on a non-linear scale inspired by the screenshot, deliberately giving more vertical space to higher levels: 0% (−∞), 18% (−48 dB), 54% (−24 dB), 78% (−12 dB), and 100% (0 dB). This visual mapping is approximate, not an official MOTU scale. This packet layout is user-observed, not an official MOTU specification.
 
+### Level estimate (calibrated on PHONES #2 only)
+
+The `17 70` meter is taken **before** the output volume: moving PHONES #2 from −48 to −69 dB did not change the bytes. With a steady 1 kHz sine, the raw byte rose by exactly 12 per 6 dB of source level from +6 to −24 dB (35, 47, 59, 71, 83, 95), so one step is 0.5 dB. The TUI therefore draws `min(0, (20 − raw) / 2) − trim` dB; the absolute anchor (raw 47 ≈ −13.5 dBFS) is approximate (±1 dB) and the same formula is applied to MONITORING and PHONES #1 without verification. The meter stays dark when the volume is unknown. See also `docs/meter-calibration.md` in motu-828-physical-remote.
+
 ## Parameters currently used
 
 | Parameter | ID | Encoding / state | Validation |

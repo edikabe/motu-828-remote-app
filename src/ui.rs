@@ -491,11 +491,17 @@ fn draw_front_display(
         channel_area,
     );
     if let Some(area) = meter_area {
-        draw_vertical_meter(frame, area, meter, colors);
+        draw_vertical_meter(frame, area, meter, trim, colors);
     }
 }
 
-fn draw_vertical_meter(frame: &mut Frame<'_>, area: Rect, meter: Option<[u8; 2]>, colors: Palette) {
+fn draw_vertical_meter(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    meter: Option<[u8; 2]>,
+    trim: Option<u8>,
+    colors: Palette,
+) {
     if area.width < 18 || area.height < 6 {
         return;
     }
@@ -514,15 +520,9 @@ fn draw_vertical_meter(frame: &mut Frame<'_>, area: Rect, meter: Option<[u8; 2]>
         Rect::new(area.x, area.y, area.width, 1),
     );
 
-    let levels = meter.unwrap_or([u8::MAX; 2]);
-    let positions = levels.map(|level| {
-        if level == u8::MAX {
-            0
-        } else {
-            let percent = usize::from(254 - level) * 100 / 254;
-            usize::from(meter_percent_to_position(percent as u8))
-        }
-    });
+    let positions = meter
+        .unwrap_or([u8::MAX; 2])
+        .map(|level| meter_position(level, trim));
     for row in 0..track_height {
         let tick_label = DB_SCALE
             .iter()
@@ -568,6 +568,16 @@ fn draw_vertical_meter(frame: &mut Frame<'_>, area: Rect, meter: Option<[u8; 2]>
             Rect::new(area.x, area.y + row as u16 + 1, area.width, 1),
         );
     }
+}
+
+/// Estimates the output level: CueMix meters before the output volume, at 2 raw steps per dB
+/// (calibrated on PHONES #2 only, see docs/en/cuemix-protocol.md). Unknown volume leaves the meter dark.
+fn meter_position(level: u8, trim: Option<u8>) -> usize {
+    let Some(trim) = trim.filter(|_| level != u8::MAX) else {
+        return 0;
+    };
+    let db = ((20 - i16::from(level)) / 2).min(0) - i16::from(trim);
+    usize::from(meter_percent_to_position((db + 100).clamp(0, 100) as u8))
 }
 
 const VERTICAL_METER_GLYPHS: [char; 9] = ['·', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
@@ -1235,6 +1245,17 @@ mod tests {
     }
 
     #[test]
+    fn meter_estimates_the_output_level_from_the_volume() {
+        assert_eq!(meter_position(u8::MAX, Some(20)), 0);
+        assert_eq!(meter_position(47, None), 0);
+        let louder = meter_position(47, Some(20));
+        // 12 raw steps are 6 dB, and the output volume subtracts its attenuation.
+        assert!(meter_position(59, Some(20)) < louder);
+        assert!(meter_position(47, Some(26)) < louder);
+        assert_eq!(meter_position(0, Some(0)), 100);
+    }
+
+    #[test]
     fn meter_decibels_use_the_non_linear_front_panel_ticks() {
         assert_eq!(meter_percent_to_position(0), 0);
         assert_eq!(meter_percent_to_position(52), 18);
@@ -1248,7 +1269,8 @@ mod tests {
     #[test]
     fn carousel_page_shows_a_vertical_stereo_meter_beside_the_volume_gauge() {
         let state = OutputState {
-            meter: Some([64, 128]),
+            meter: Some([40, 60]),
+            trim: Some(10),
             ..OutputState::default()
         };
         let buffer = rendered_buffer(100, 30, OutputSource::Monitor, state);
@@ -1293,6 +1315,7 @@ mod tests {
             OutputSource::Monitor,
             OutputState {
                 meter: Some([64, 128]),
+                trim: Some(20),
                 ..OutputState::default()
             },
         );
