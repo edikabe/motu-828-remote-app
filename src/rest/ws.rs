@@ -20,11 +20,23 @@ use tokio::{
 const MAX_IN_FLIGHT: usize = 32;
 const MAX_BYTES: usize = 4096;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Snapshot<T>([T; OutputSource::ALL.len()]);
 
 pub(super) type Volumes = Snapshot<Option<i16>>;
 pub(super) type Modes = Snapshot<Mode>;
+pub(super) type Meters = Snapshot<Option<[u8; 2]>>;
+
+impl From<crate::protocol::MeterFrame> for Meters {
+    fn from(frame: crate::protocol::MeterFrame) -> Self {
+        let activity = |raw: u8| (u16::from(254u8.saturating_sub(raw)) * 100 / 254) as u8;
+        let mut meters = Self::default();
+        meters.0[OutputSource::Monitor.index()] = Some(frame.monitor.map(activity));
+        meters.0[OutputSource::Headphones1.index()] = Some(frame.headphones1.map(activity));
+        meters.0[OutputSource::Headphones2.index()] = Some(frame.headphones2.map(activity));
+        meters
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Serialize)]
 pub(super) struct Mode {
@@ -83,13 +95,18 @@ impl Volumes {
     }
 }
 
-pub(super) async fn observe<T: Serialize + Copy + Send + Sync + 'static>(
+pub(super) async fn observe<T: Serialize + Copy + Send + Sync + 'static, const REPLAY: bool>(
     ws: WebSocketUpgrade,
     State(mut updates): State<watch::Receiver<T>>,
 ) -> Response {
+    if REPLAY {
+        updates.mark_changed();
+    } else {
+        // A cached meter frame may predate a pause in the CueMix stream.
+        updates.mark_unchanged();
+    }
     ws.max_frame_size(MAX_BYTES).max_message_size(MAX_BYTES).on_upgrade(move |mut socket| async move {
         log::debug!("WS client: début d’écoute");
-        updates.mark_changed();
         loop {
             tokio::select! {
                 changed = updates.changed() => {
@@ -241,6 +258,7 @@ mod tests {
         mpsc::Receiver<Request>,
         super::watch::Sender<super::Volumes>,
         super::watch::Sender<super::Modes>,
+        super::watch::Sender<super::Meters>,
     ) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}/ws", listener.local_addr().unwrap());
@@ -250,16 +268,17 @@ mod tests {
         ));
         let (mode_updates, modes) =
             super::watch::channel(super::Modes::from(&crate::command::ControlState::default()));
+        let (meter_updates, meters) = super::watch::channel(super::Meters::default());
         tokio::spawn(async move {
-            axum::serve(listener, router(tx, volumes, modes))
+            axum::serve(listener, router(tx, volumes, modes, meters))
                 .await
                 .unwrap()
         });
-        (url, rx, updates, mode_updates)
+        (url, rx, updates, mode_updates, meter_updates)
     }
 
     async fn connect() -> (Client, mpsc::Receiver<Request>) {
-        let (url, rx, _, _) = server().await;
+        let (url, rx, ..) = server().await;
         (open(&url).await, rx)
     }
 
@@ -314,7 +333,7 @@ mod tests {
 
     #[tokio::test]
     async fn ten_observers_receive_initial_and_changed_volumes_without_writing() {
-        let (url, mut rx, updates, _) = server().await;
+        let (url, mut rx, updates, ..) = server().await;
         let mut clients = Vec::new();
         for _ in 0..10 {
             let mut req = format!("{url}/watch").into_client_request().unwrap();
@@ -345,7 +364,7 @@ mod tests {
 
     #[tokio::test]
     async fn modes_follow_commands_without_echo_and_resync_from_cuemix() {
-        let (url, mut rx, _, updates) = server().await;
+        let (url, mut rx, _, updates, _) = server().await;
         let mut observer = open(&format!("{url}/modes")).await;
         let mut client = open(&url).await;
         let mut expected = reply(&mut observer).await;
@@ -433,9 +452,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn meters_skip_cached_activity_and_repeat_identical_frames() {
+        let (url, mut rx, _, _, updates) = server().await;
+        let mut data = [0; 132];
+        data[..2].copy_from_slice(&[0x17, 0x70]);
+        let publish = |data: &[u8]| {
+            updates.send_replace(super::Meters::from(
+                crate::protocol::decode_meter_frame(data).unwrap(),
+            ));
+        };
+        publish(&data);
+        let mut client = open(&format!("{url}/meters")).await;
+        data[80..82].copy_from_slice(&[0, 127]);
+        data[90..94].copy_from_slice(&[254, 255, 190, 63]);
+        for _ in 0..2 {
+            publish(&data);
+            assert_eq!(
+                reply(&mut client).await,
+                json!({
+                    "monitors12": [100, 50], "headphones1": [0, 0], "headphones2": [25, 75],
+                    "line12": null, "line34": null, "line56": null, "line78": null, "line910": null
+                })
+            );
+        }
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
     async fn upgrade_requires_safe_headers() {
-        let (url, _rx, _, _) = server().await;
-        for path in ["", "/watch", "/modes"] {
+        let (url, _rx, ..) = server().await;
+        for path in ["", "/watch", "/modes", "/meters"] {
             for host in ["evil.example:8280", "localhost:8280"] {
                 let mut req = format!("{url}{path}").into_client_request().unwrap();
                 req.headers_mut().insert("Host", host.parse().unwrap());

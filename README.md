@@ -121,6 +121,16 @@ Avec le serveur lancé, exécutez `mise run ws:watch` dans un autre terminal. Le
 
 Chaque connexion reçoit immédiatement les huit volumes en dB, puis les changements des valeurs publiées. Une sortie reste à `null` jusqu’à sa première valeur cohérente. Si ses canaux divergent ensuite, `/ws/watch` conserve la dernière valeur cohérente sans bloquer les autres sorties. Cette valeur peut donc devenir obsolète ; les commandes relatives sont refusées tant que les canaux divergent. Après une commande, la valeur est estimée. En rafale, un observateur lent peut manquer des valeurs intermédiaires. Les dix connexions partagent toujours la seule connexion du serveur à CueMix.
 
+### Observer les niveaux stéréo
+
+`/ws/meters` est facultatif et en lecture seule. Il partage la connexion CueMix et applique les mêmes restrictions que `/ws/watch` (notamment, pas d’en-tête `Origin`). À chaque connexion, il attend la prochaine trame valide sans rejouer les anciens niveaux. Chaque trame, même identique, publie un instantané JSON. Un client lent peut manquer des trames intermédiaires.
+
+```json
+{"monitors12":[100,50],"headphones1":[0,0],"headphones2":[25,75],"line12":null,"line34":null,"line56":null,"line78":null,"line910":null}
+```
+
+Chaque paire `[gauche,droite]` indique une activité relative entière de 0 (silence) à 100, pas des dB. Les sorties sans mesure valent `null`. Côté navigateur, laissez les indicateurs éteints avant la première trame et éteignez-les après environ 750 ms sans message ou à la déconnexion.
+
 ### Journaux du serveur
 
 ```sh

@@ -3,6 +3,7 @@ use crate::{
     command::{ControlCommand, ControlState, Direction, MAX_OUTPUT_TRIM, OutputSource},
     protocol::{
         Event, PARAMETER_ID_HEADPHONES_1_TRIM, PARAMETER_ID_HEADPHONES_2_TRIM, decode_event,
+        decode_meter_frame,
     },
     send_command,
 };
@@ -90,7 +91,10 @@ fn safe_headers(headers: &HeaderMap) -> bool {
 }
 
 async fn guard(request: HttpRequest, next: Next) -> Result<Response, StatusCode> {
-    let api = if matches!(request.uri().path(), "/ws" | "/ws/watch" | "/ws/modes") {
+    let api = if matches!(
+        request.uri().path(),
+        "/ws" | "/ws/watch" | "/ws/modes" | "/ws/meters"
+    ) {
         "WS client"
     } else {
         "REST"
@@ -469,15 +473,23 @@ fn router(
     tx: mpsc::Sender<Request>,
     volumes: watch::Receiver<ws::Volumes>,
     modes: watch::Receiver<ws::Modes>,
+    meters: watch::Receiver<ws::Meters>,
 ) -> Router {
     Router::new()
         .route("/volume/{output}", post(adjust).put(adjust))
         .route("/ws", get(ws::upgrade))
         .route(
             "/ws/watch",
-            get(ws::observe::<ws::Volumes>).with_state(volumes),
+            get(ws::observe::<ws::Volumes, true>).with_state(volumes),
         )
-        .route("/ws/modes", get(ws::observe::<ws::Modes>).with_state(modes))
+        .route(
+            "/ws/modes",
+            get(ws::observe::<ws::Modes, true>).with_state(modes),
+        )
+        .route(
+            "/ws/meters",
+            get(ws::observe::<ws::Meters, false>).with_state(meters),
+        )
         .layer(middleware::from_fn(guard))
         .with_state(tx)
 }
@@ -495,7 +507,8 @@ where
     let (tx, mut rx) = mpsc::channel::<Request>(32);
     let (updates, volumes) = watch::channel(ws::Volumes::from(&state));
     let (mode_updates, modes) = watch::channel(ws::Modes::from(&state));
-    let app = router(tx, volumes, modes);
+    let (meter_updates, meters) = watch::channel(ws::Meters::default());
+    let app = router(tx, volumes, modes, meters);
     let mut tracking = Tracking::default();
     log::info!("API: http://127.0.0.1:8280 + ws://127.0.0.1:8280/ws");
     let server = async { axum::serve(listener, app).await };
@@ -508,6 +521,10 @@ where
                 Input::Request(Some(request)) => process_request(&mut socket, &mut state, &mut tracking, request).await?,
                 Input::Request(None) => return Err("API request queue closed".into()),
                 Input::Device(Some(Ok(Message::Binary(data)))) => {
+                    if let Some(frame) = decode_meter_frame(&data) {
+                        meter_updates.send_replace(ws::Meters::from(frame));
+                        continue;
+                    }
                     if let Some(event) = decode_event(&data) {
                         log::debug!("CueMix: réception {event:?}");
                     } else {
