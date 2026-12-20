@@ -59,21 +59,25 @@ struct ResultBody {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Volume {
+enum Operation {
     Relative(i16),
     Absolute(i16),
+    Mute(bool),
+    Mono(bool),
 }
 
-impl std::fmt::Display for Volume {
+impl std::fmt::Display for Operation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match *self {
+            Self::Mute(enabled) => write!(f, "setMute enabled={enabled}"),
+            Self::Mono(enabled) => write!(f, "setMono enabled={enabled}"),
             Self::Relative(db) => write!(f, "adjust db={db}"),
             Self::Absolute(db) => write!(f, "set db={}", crate::format_db(db)),
         }
     }
 }
 
-type Request = (OutputSource, Volume, oneshot::Sender<Reply>);
+type Request = (OutputSource, Operation, oneshot::Sender<Reply>);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 
 fn safe_headers(headers: &HeaderMap) -> bool {
@@ -86,7 +90,7 @@ fn safe_headers(headers: &HeaderMap) -> bool {
 }
 
 async fn guard(request: HttpRequest, next: Next) -> Result<Response, StatusCode> {
-    let api = if matches!(request.uri().path(), "/ws" | "/ws/watch") {
+    let api = if matches!(request.uri().path(), "/ws" | "/ws/watch" | "/ws/modes") {
         "WS client"
     } else {
         "REST"
@@ -189,26 +193,19 @@ async fn adjust(
     State(tx): State<mpsc::Sender<Request>>,
     Json(body): Json<Adjustment>,
 ) -> (StatusCode, Json<ResultBody>) {
-    let action = if method == Method::PUT {
-        Action::Set
+    let operation = if method == Method::PUT {
+        Operation::Absolute(body.db)
     } else {
-        Action::Adjust
+        Operation::Relative(body.db)
     };
-    let (status, body) = resolve(enqueue(&tx, &output, action, body.db).await).await;
+    let (status, body) = resolve(enqueue(&tx, &output, operation).await).await;
     (status, Json(body))
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(field_identifier, rename_all = "lowercase")]
-enum Action {
-    Set,
-    Adjust,
 }
 
 type Reply = (StatusCode, ResultBody);
 type Pending = Result<oneshot::Receiver<Reply>, Reply>;
 
-fn failure(status: StatusCode, message: &'static str) -> Reply {
+fn reply_without_trim(status: StatusCode, message: &'static str) -> Reply {
     (
         status,
         ResultBody {
@@ -218,32 +215,40 @@ fn failure(status: StatusCode, message: &'static str) -> Reply {
     )
 }
 
-async fn enqueue(tx: &mpsc::Sender<Request>, output: &str, action: Action, db: i16) -> Pending {
+async fn enqueue(tx: &mpsc::Sender<Request>, output: &str, operation: Operation) -> Pending {
     let Some(source) = OutputSource::ALL
         .into_iter()
         .find(|source| source.id() == output)
     else {
-        return Err(failure(StatusCode::NOT_FOUND, "unknown_output"));
+        return Err(match operation {
+            Operation::Mute(_) | Operation::Mono(_) => {
+                reply_without_trim(StatusCode::BAD_REQUEST, "invalid_payload")
+            }
+            _ => reply_without_trim(StatusCode::NOT_FOUND, "unknown_output"),
+        });
     };
     let max = i16::from(MAX_OUTPUT_TRIM);
-    let volume = match action {
-        Action::Adjust if db != 0 && (-max..=max).contains(&db) => Volume::Relative(db),
-        Action::Set if (-max..=0).contains(&db) => Volume::Absolute(db),
-        _ => return Err(failure(StatusCode::BAD_REQUEST, "invalid_db")),
+    let valid = match operation {
+        Operation::Relative(db) => db != 0 && (-max..=max).contains(&db),
+        Operation::Absolute(db) => (-max..=0).contains(&db),
+        Operation::Mute(_) | Operation::Mono(_) => true,
     };
+    if !valid {
+        return Err(reply_without_trim(StatusCode::BAD_REQUEST, "invalid_db"));
+    }
     let (reply, rx) = oneshot::channel();
-    log::debug!("API: {source:?} {volume}");
-    tx.send((source, volume, reply))
+    log::debug!("API: {source:?} {operation}");
+    tx.send((source, operation, reply))
         .await
-        .map_err(|_| failure(StatusCode::SERVICE_UNAVAILABLE, "disconnected"))?;
+        .map_err(|_| reply_without_trim(StatusCode::SERVICE_UNAVAILABLE, "disconnected"))?;
     Ok(rx)
 }
 
 async fn resolve(pending: Pending) -> Reply {
     match pending {
-        Ok(rx) => rx
-            .await
-            .unwrap_or_else(|_| failure(StatusCode::SERVICE_UNAVAILABLE, "disconnected")),
+        Ok(rx) => rx.await.unwrap_or_else(|_| {
+            reply_without_trim(StatusCode::SERVICE_UNAVAILABLE, "disconnected")
+        }),
         Err(reply) => reply,
     }
 }
@@ -253,12 +258,40 @@ async fn execute<S>(
     state: &mut ControlState,
     tracking: &mut Tracking,
     source: OutputSource,
-    volume: Volume,
+    operation: Operation,
 ) -> Result<(StatusCode, ResultBody), Box<dyn Error>>
 where
     S: Sink<Message> + Unpin,
     S::Error: Error + 'static,
 {
+    let output = state.output(source);
+    let mode = match operation {
+        Operation::Mute(muted) if source.has_mute_mapping() => Some((
+            output.muted,
+            muted,
+            ControlCommand::SetMute { source, muted },
+        )),
+        Operation::Mono(mono) if source.supports_mono() => {
+            Some((output.mono, mono, ControlCommand::SetMono { source, mono }))
+        }
+        Operation::Mute(_) | Operation::Mono(_) => {
+            return Ok(reply_without_trim(StatusCode::BAD_REQUEST, "unsupported"));
+        }
+        _ => None,
+    };
+    if let Some((current, enabled, command)) = mode {
+        let Some(current) = current else {
+            return Ok(reply_without_trim(StatusCode::CONFLICT, "unknown_state"));
+        };
+        if current == enabled {
+            return Ok(reply_without_trim(StatusCode::OK, "unchanged"));
+        }
+        // CueMix may not echo our own writes. Commit the estimate only after a successful send.
+        let mut next = *state;
+        tokio::time::timeout(WRITE_TIMEOUT, send_command(socket, &mut next, command)).await??;
+        *state = next;
+        return Ok(reply_without_trim(StatusCode::OK, "sent"));
+    }
     let headphones = matches!(
         source,
         OutputSource::Headphones1 | OutputSource::Headphones2
@@ -266,8 +299,8 @@ where
     let trim = state.output(source).trim;
     let trim = if source.is_line() {
         let channels = state.line_channels(source);
-        match (volume, channels) {
-            (Volume::Absolute(target), [Some(left), Some(right)])
+        match (operation, channels) {
+            (Operation::Absolute(target), [Some(left), Some(right)])
                 if left != right && left <= MAX_OUTPUT_TRIM && right <= MAX_OUTPUT_TRIM =>
             {
                 // Base the adjustment on a channel that must change so both frames are sent.
@@ -287,11 +320,12 @@ where
         trim
     };
     let Some(trim) = trim else {
-        return Ok(failure(StatusCode::CONFLICT, "unknown_volume"));
+        return Ok(reply_without_trim(StatusCode::CONFLICT, "unknown_volume"));
     };
-    let db = match volume {
-        Volume::Relative(delta) => delta,
-        Volume::Absolute(target) => target + i16::from(trim),
+    let db = match operation {
+        Operation::Relative(delta) => delta,
+        Operation::Absolute(target) => target + i16::from(trim),
+        Operation::Mute(_) | Operation::Mono(_) => unreachable!(),
     };
     let command = ControlCommand::AdjustVolume {
         source,
@@ -310,9 +344,9 @@ where
             Ok((
                 StatusCode::OK,
                 ResultBody {
-                    status: match (action, volume) {
+                    status: match (action, operation) {
                         (Some(_), _) => "sent",
-                        (None, Volume::Absolute(_)) => "unchanged",
+                        (None, Operation::Absolute(_)) => "unchanged",
                         _ => "limit",
                     },
                     trim: state.output(source).trim,
@@ -342,20 +376,20 @@ async fn process_request<S>(
     socket: &mut S,
     state: &mut ControlState,
     tracking: &mut Tracking,
-    (source, volume, reply): Request,
+    (source, operation, reply): Request,
 ) -> Result<(), Box<dyn Error>>
 where
     S: Sink<Message> + Unpin,
     S::Error: Error + 'static,
 {
     if reply.is_closed() {
-        log::debug!("CueMix: {source:?} {volume} annulé avant traitement");
+        log::debug!("CueMix: {source:?} {operation} annulé avant traitement");
         return Ok(());
     }
-    match execute(socket, state, tracking, source, volume).await {
+    match execute(socket, state, tracking, source, operation).await {
         Ok(result) => {
             log::debug!(
-                "CueMix: résultat {source:?} {volume} status={} trim={:?}",
+                "CueMix: résultat {source:?} {operation} status={} trim={:?}",
                 result.1.status,
                 result.1.trim
             );
@@ -363,7 +397,7 @@ where
             Ok(())
         }
         Err(_) => {
-            log::error!("CueMix: résultat {source:?} {volume} status=write_failed");
+            log::error!("CueMix: résultat {source:?} {operation} status=write_failed");
             let _ = reply.send((
                 StatusCode::SERVICE_UNAVAILABLE,
                 ResultBody {
@@ -382,13 +416,13 @@ fn latest_target(
     rx: &mut mpsc::Receiver<Request>,
     deferred: &mut Option<Request>,
 ) -> Request {
-    if matches!(current.1, Volume::Absolute(_)) {
+    if matches!(current.1, Operation::Absolute(_)) {
         for _ in 0..rx.len() {
             let Ok(next) = rx.try_recv() else { break };
             if next.2.is_closed() {
                 continue;
             }
-            if next.0 != current.0 || matches!(next.1, Volume::Relative(_)) {
+            if next.0 != current.0 || !matches!(next.1, Operation::Absolute(_)) {
                 *deferred = Some(next);
                 break;
             }
@@ -431,11 +465,19 @@ where
     }
 }
 
-fn router(tx: mpsc::Sender<Request>, volumes: watch::Receiver<ws::Volumes>) -> Router {
+fn router(
+    tx: mpsc::Sender<Request>,
+    volumes: watch::Receiver<ws::Volumes>,
+    modes: watch::Receiver<ws::Modes>,
+) -> Router {
     Router::new()
         .route("/volume/{output}", post(adjust).put(adjust))
         .route("/ws", get(ws::upgrade))
-        .route("/ws/watch", get(ws::observe).with_state(volumes))
+        .route(
+            "/ws/watch",
+            get(ws::observe::<ws::Volumes>).with_state(volumes),
+        )
+        .route("/ws/modes", get(ws::observe::<ws::Modes>).with_state(modes))
         .layer(middleware::from_fn(guard))
         .with_state(tx)
 }
@@ -452,7 +494,8 @@ where
     let listener = tokio::net::TcpListener::bind("127.0.0.1:8280").await?;
     let (tx, mut rx) = mpsc::channel::<Request>(32);
     let (updates, volumes) = watch::channel(ws::Volumes::from(&state));
-    let app = router(tx, volumes);
+    let (mode_updates, modes) = watch::channel(ws::Modes::from(&state));
+    let app = router(tx, volumes, modes);
     let mut tracking = Tracking::default();
     log::info!("API: http://127.0.0.1:8280 + ws://127.0.0.1:8280/ws");
     let server = async { axum::serve(listener, app).await };
@@ -494,6 +537,7 @@ where
             }
         }
         updates.send_if_modified(|published| published.update(&state));
+        mode_updates.send_if_modified(|published| published.update(&state));
     }
 }
 
@@ -538,7 +582,7 @@ mod tests {
                 &mut state,
                 &mut tracking,
                 OutputSource::Headphones2,
-                Volume::Relative(1),
+                Operation::Relative(1),
             )
             .await
             .unwrap();
@@ -568,7 +612,7 @@ mod tests {
                     &mut state,
                     &mut tracking,
                     source,
-                    Volume::Relative(1)
+                    Operation::Relative(1)
                 )
                 .await
                 .unwrap()
@@ -585,7 +629,7 @@ mod tests {
                     &mut state,
                     &mut tracking,
                     source,
-                    Volume::Relative(1)
+                    Operation::Relative(1)
                 )
                 .await
                 .unwrap()
@@ -600,7 +644,7 @@ mod tests {
                     &mut state,
                     &mut tracking,
                     source,
-                    Volume::Relative(1)
+                    Operation::Relative(1)
                 )
                 .await
                 .unwrap()
@@ -616,7 +660,7 @@ mod tests {
                     &mut state,
                     &mut tracking,
                     source,
-                    Volume::Relative(1)
+                    Operation::Relative(1)
                 )
                 .await
                 .unwrap()
@@ -632,7 +676,7 @@ mod tests {
                     &mut state,
                     &mut tracking,
                     source,
-                    Volume::Relative(1)
+                    Operation::Relative(1)
                 )
                 .await
                 .unwrap()
@@ -655,19 +699,19 @@ mod tests {
                     std::future::ready(Ok::<_, std::io::Error>(()))
                 });
                 tracking.event(&mut state, &[0x13, 0x88, 0, a, 20]);
-                let set = Volume::Absolute(-i16::from(target));
+                let set = Operation::Absolute(-i16::from(target));
                 let (_, result) = execute(&mut socket, &mut state, &mut tracking, source, set)
                     .await
                     .unwrap();
                 assert_eq!(result.status, "unknown_volume");
                 tracking.event(&mut state, &[0x13, 0x88, 0, b, 21]);
-                for (volume, status) in [
+                for (operation, status) in [
                     (set, "sent"),
                     (set, "unchanged"),
-                    (Volume::Relative(1), "sent"),
+                    (Operation::Relative(1), "sent"),
                 ] {
                     let (_, result) =
-                        execute(&mut socket, &mut state, &mut tracking, source, volume)
+                        execute(&mut socket, &mut state, &mut tracking, source, operation)
                             .await
                             .unwrap();
                     assert_eq!(result.status, status);
@@ -698,7 +742,7 @@ mod tests {
                 &mut state,
                 &mut tracking,
                 source,
-                Volume::Absolute(-30),
+                Operation::Absolute(-30),
             )
             .await
             .unwrap();
@@ -710,7 +754,7 @@ mod tests {
     async fn ready_device_events_and_disconnect_precede_requests() {
         let (tx, mut rx) = mpsc::channel(2);
         let (reply, result) = oneshot::channel();
-        tx.send((OutputSource::Monitor, Volume::Relative(1), reply))
+        tx.send((OutputSource::Monitor, Operation::Relative(1), reply))
             .await
             .unwrap();
         let mut events =
@@ -762,7 +806,7 @@ mod tests {
                 &mut socket,
                 &mut state,
                 &mut tracking,
-                (OutputSource::Headphones1, Volume::Relative(1), reply)
+                (OutputSource::Headphones1, Operation::Relative(1), reply)
             )
             .await
             .is_err()
@@ -785,7 +829,7 @@ mod tests {
             &mut socket,
             &mut state,
             &mut tracking,
-            (OutputSource::Monitor, Volume::Relative(1), reply),
+            (OutputSource::Monitor, Operation::Relative(1), reply),
         )
         .await
         .unwrap();
@@ -794,15 +838,15 @@ mod tests {
 
     #[tokio::test]
     async fn failed_second_stereo_frame_invalidates_state() {
-        for (source, a, b, right, volume) in [(
+        for (source, a, b, right, operation) in [(
             OutputSource::Headphones1,
             0x0f,
             0x0b,
             20,
-            Volume::Relative(1),
+            Operation::Relative(1),
         )]
         .into_iter()
-        .chain(LINE_PAIRS.map(|(source, a, b)| (source, a, b, 21, Volume::Absolute(-20))))
+        .chain(LINE_PAIRS.map(|(source, a, b)| (source, a, b, 21, Operation::Absolute(-20))))
         {
             let mut state = ControlState::default();
             let mut tracking = Tracking::default();
@@ -817,7 +861,7 @@ mod tests {
             });
             tokio::pin!(socket);
             assert!(
-                execute(&mut socket, &mut state, &mut tracking, source, volume)
+                execute(&mut socket, &mut state, &mut tracking, source, operation)
                     .await
                     .is_err()
             );
@@ -831,15 +875,16 @@ mod tests {
     async fn pot_burst_sends_last_target_then_preserves_relative_steps() {
         let (tx, mut rx) = mpsc::channel(8);
         let mut replies = Vec::new();
-        for volume in [
-            Volume::Absolute(-21),
-            Volume::Absolute(-22),
-            Volume::Absolute(-23),
-            Volume::Relative(-1),
-            Volume::Absolute(-24),
+        for operation in [
+            Operation::Absolute(-21),
+            Operation::Absolute(-22),
+            Operation::Absolute(-23),
+            Operation::Mute(true),
+            Operation::Relative(-1),
+            Operation::Absolute(-24),
         ] {
             let (reply, result) = oneshot::channel();
-            tx.try_send((OutputSource::Headphones2, volume, reply))
+            tx.try_send((OutputSource::Headphones2, operation, reply))
                 .unwrap();
             replies.push(result);
         }
@@ -864,11 +909,14 @@ mod tests {
                 .await
                 .unwrap();
         }
-        for (reply, expected) in
-            replies
-                .into_iter()
-                .zip(["superseded", "superseded", "sent", "sent", "unchanged"])
-        {
+        for (reply, expected) in replies.into_iter().zip([
+            "superseded",
+            "superseded",
+            "sent",
+            "unknown_state",
+            "sent",
+            "unchanged",
+        ]) {
             assert_eq!(reply.await.unwrap().1.status, expected);
         }
         let expected: Vec<_> = [23, 24]
@@ -904,7 +952,7 @@ mod tests {
             &mut ControlState::default(),
             &mut Tracking::default(),
             OutputSource::Monitor,
-            Volume::Absolute(0),
+            Operation::Absolute(0),
         )
         .await
         .unwrap();
@@ -942,7 +990,7 @@ mod tests {
             &mut state,
             &mut tracking,
             OutputSource::Monitor,
-            Volume::Relative(3),
+            Operation::Relative(3),
         )
         .await
         .unwrap();
@@ -953,7 +1001,7 @@ mod tests {
             &mut state,
             &mut tracking,
             OutputSource::Monitor,
-            Volume::Relative(3),
+            Operation::Relative(3),
         )
         .await
         .unwrap();
@@ -964,7 +1012,7 @@ mod tests {
             &mut state,
             &mut tracking,
             OutputSource::Monitor,
-            Volume::Relative(-5),
+            Operation::Relative(-5),
         )
         .await
         .unwrap();

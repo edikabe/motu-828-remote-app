@@ -1,4 +1,7 @@
-use super::{Action, OutputSource, Request, ResultBody, WRITE_TIMEOUT, enqueue, failure, resolve};
+use super::{
+    Operation, OutputSource, Request, ResultBody, WRITE_TIMEOUT, enqueue, reply_without_trim,
+    resolve,
+};
 use axum::{
     extract::{
         State,
@@ -18,14 +21,47 @@ const MAX_IN_FLIGHT: usize = 32;
 const MAX_BYTES: usize = 4096;
 
 #[derive(Clone, Copy, PartialEq)]
-pub(super) struct Volumes([Option<i16>; OutputSource::ALL.len()]);
+pub(super) struct Snapshot<T>([T; OutputSource::ALL.len()]);
 
-impl Serialize for Volumes {
+pub(super) type Volumes = Snapshot<Option<i16>>;
+pub(super) type Modes = Snapshot<Mode>;
+
+#[derive(Clone, Copy, PartialEq, Serialize)]
+pub(super) struct Mode {
+    mute: Option<bool>,
+    mono: Option<bool>,
+}
+
+impl From<&super::ControlState> for Modes {
+    fn from(state: &super::ControlState) -> Self {
+        Self(OutputSource::ALL.map(|source| {
+            let output = state.output(source);
+            Mode {
+                mute: output.muted,
+                mono: if source.supports_mono() {
+                    output.mono
+                } else {
+                    None
+                },
+            }
+        }))
+    }
+}
+
+impl Modes {
+    pub(super) fn update(&mut self, state: &super::ControlState) -> bool {
+        let previous = *self;
+        *self = Self::from(state);
+        *self != previous
+    }
+}
+
+impl<T: Serialize> Serialize for Snapshot<T> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_map(
             OutputSource::ALL
                 .into_iter()
-                .map(|source| (source.id(), self.0[source.index()])),
+                .map(|source| (source.id(), &self.0[source.index()])),
         )
     }
 }
@@ -47,18 +83,18 @@ impl Volumes {
     }
 }
 
-pub(super) async fn observe(
+pub(super) async fn observe<T: Serialize + Copy + Send + Sync + 'static>(
     ws: WebSocketUpgrade,
-    State(mut volumes): State<watch::Receiver<Volumes>>,
+    State(mut updates): State<watch::Receiver<T>>,
 ) -> Response {
     ws.max_frame_size(MAX_BYTES).max_message_size(MAX_BYTES).on_upgrade(move |mut socket| async move {
         log::debug!("WS client: début d’écoute");
-        volumes.mark_changed();
+        updates.mark_changed();
         loop {
             tokio::select! {
-                changed = volumes.changed() => {
+                changed = updates.changed() => {
                     if changed.is_err() { break; }
-                    let snapshot = *volumes.borrow_and_update();
+                    let snapshot = *updates.borrow_and_update();
                     let Ok(text) = serde_json::to_string(&snapshot) else { break };
                     if !matches!(timeout(WRITE_TIMEOUT, socket.send(Message::Text(text.into()))).await, Ok(Ok(()))) {
                         break;
@@ -79,12 +115,47 @@ pub(super) async fn observe(
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Command {
-    id: u64,
-    action: Action,
-    output: String,
-    db: i16,
+#[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
+enum Command {
+    Set {
+        id: u64,
+        output: String,
+        db: i16,
+    },
+    Adjust {
+        id: u64,
+        output: String,
+        db: i16,
+    },
+    SetMute {
+        id: u64,
+        output: String,
+        enabled: bool,
+    },
+    SetMono {
+        id: u64,
+        output: String,
+        enabled: bool,
+    },
+}
+
+impl Command {
+    fn parts(self) -> (u64, String, Operation) {
+        match self {
+            Self::Set { id, output, db } => (id, output, Operation::Absolute(db)),
+            Self::Adjust { id, output, db } => (id, output, Operation::Relative(db)),
+            Self::SetMute {
+                id,
+                output,
+                enabled,
+            } => (id, output, Operation::Mute(enabled)),
+            Self::SetMono {
+                id,
+                output,
+                enabled,
+            } => (id, output, Operation::Mono(enabled)),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -127,8 +198,11 @@ async fn client(mut socket: WebSocket, tx: mpsc::Sender<Request>) {
                 };
                 // Enqueue serially so latest_target sees commands in wire order.
                 let (id, pending) = match command {
-                    Some(cmd) => (Some(cmd.id), enqueue(&tx, &cmd.output, cmd.action, cmd.db).await),
-                    None => (None, Err(failure(StatusCode::BAD_REQUEST, "invalid_payload"))),
+                    Some(cmd) => {
+                        let (id, output, operation) = cmd.parts();
+                        (Some(id), enqueue(&tx, &output, operation).await)
+                    },
+                    None => (None, Err(reply_without_trim(StatusCode::BAD_REQUEST, "invalid_payload"))),
                 };
                 replies.push_back(async move { Reply { id, body: resolve(pending).await.1 } });
             }
@@ -151,7 +225,7 @@ async fn client(mut socket: WebSocket, tx: mpsc::Sender<Request>) {
 #[cfg(test)]
 mod tests {
     use super::{Request, WRITE_TIMEOUT, mpsc, timeout};
-    use crate::rest::{OutputSource, Volume, latest_target, router, tests::LINE_PAIRS};
+    use crate::rest::{Operation, OutputSource, latest_target, router, tests::LINE_PAIRS};
     use futures_util::{SinkExt, StreamExt};
     use serde_json::{Value, json};
     use tokio::net::{TcpListener, TcpStream};
@@ -166,6 +240,7 @@ mod tests {
         String,
         mpsc::Receiver<Request>,
         super::watch::Sender<super::Volumes>,
+        super::watch::Sender<super::Modes>,
     ) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}/ws", listener.local_addr().unwrap());
@@ -173,16 +248,26 @@ mod tests {
         let (updates, volumes) = super::watch::channel(super::Volumes::from(
             &crate::command::ControlState::default(),
         ));
-        tokio::spawn(async move { axum::serve(listener, router(tx, volumes)).await.unwrap() });
-        (url, rx, updates)
+        let (mode_updates, modes) =
+            super::watch::channel(super::Modes::from(&crate::command::ControlState::default()));
+        tokio::spawn(async move {
+            axum::serve(listener, router(tx, volumes, modes))
+                .await
+                .unwrap()
+        });
+        (url, rx, updates, mode_updates)
     }
 
     async fn connect() -> (Client, mpsc::Receiver<Request>) {
-        let (url, rx, _) = server().await;
+        let (url, rx, _, _) = server().await;
+        (open(&url).await, rx)
+    }
+
+    async fn open(url: &str) -> Client {
         let mut req = url.into_client_request().unwrap();
         req.headers_mut()
             .insert("Host", "localhost:8280".parse().unwrap());
-        (connect_async(req).await.unwrap().0, rx)
+        connect_async(req).await.unwrap().0
     }
 
     async fn reply(client: &mut Client) -> Value {
@@ -229,7 +314,7 @@ mod tests {
 
     #[tokio::test]
     async fn ten_observers_receive_initial_and_changed_volumes_without_writing() {
-        let (url, mut rx, updates) = server().await;
+        let (url, mut rx, updates, _) = server().await;
         let mut clients = Vec::new();
         for _ in 0..10 {
             let mut req = format!("{url}/watch").into_client_request().unwrap();
@@ -259,16 +344,109 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn upgrade_requires_safe_headers() {
-        let (url, _rx, _) = server().await;
-        for host in ["evil.example:8280", "localhost:8280"] {
-            let mut req = url.as_str().into_client_request().unwrap();
-            req.headers_mut().insert("Host", host.parse().unwrap());
-            if host == "localhost:8280" {
-                req.headers_mut()
-                    .insert("Origin", "http://localhost:8280".parse().unwrap());
+    async fn modes_follow_commands_without_echo_and_resync_from_cuemix() {
+        let (url, mut rx, _, updates) = server().await;
+        let mut observer = open(&format!("{url}/modes")).await;
+        let mut client = open(&url).await;
+        let mut expected = reply(&mut observer).await;
+        assert_eq!(expected.as_object().unwrap().len(), 8);
+        for source in OutputSource::ALL {
+            assert_eq!(expected[source.id()], json!({"mute":null,"mono":null}));
+        }
+        assert!(rx.try_recv().is_err());
+
+        let mut state = crate::command::ControlState::default();
+        let mut tracking = crate::rest::Tracking::default();
+        let mut frames = Vec::new();
+        let mut socket = futures_util::sink::unfold((), |(), frame: Message| {
+            frames.push(frame.into_data().to_vec());
+            std::future::ready(Ok::<_, std::io::Error>(()))
+        });
+        for (id, action, output, status) in [
+            (1, "setMute", "headphones1", "unknown_state"),
+            (2, "setMono", "monitors12", "unknown_state"),
+            (3, "setMono", "headphones1", "unsupported"),
+            (4, "setMute", "headphones1", "sent"),
+            (5, "setMono", "monitors12", "sent"),
+            (6, "setMute", "headphones1", "unchanged"),
+            (7, "setMono", "monitors12", "unchanged"),
+            (8, "setMute", "headphones1", "sent"),
+            (9, "setMono", "monitors12", "sent"),
+        ] {
+            if id == 4 {
+                let enabled = false;
+                tracking.event(&mut state, &[4, 4, 0, 10, enabled.into()]);
+                tracking.event(&mut state, &[0x13, 0x9a, 0, 0, enabled.into()]);
+                tracking.event(&mut state, &[4, 4, 0, 0, 1]);
+                assert!(updates.send_if_modified(|modes| modes.update(&state)));
+                expected["headphones1"]["mute"] = json!(enabled);
+                expected["monitors12"]["mono"] = json!(enabled);
+                expected["line12"]["mute"] = json!(true);
+                assert_eq!(reply(&mut observer).await, expected);
             }
-            assert!(matches!(connect_async(req).await, Err(Error::Http(r)) if r.status() == 403));
+            client
+                .send(Message::text(
+                    json!({"id":id,"action":action,"output":output,"enabled":id < 8}).to_string(),
+                ))
+                .await
+                .unwrap();
+            let request = timeout(WRITE_TIMEOUT, rx.recv()).await.unwrap().unwrap();
+            crate::rest::process_request(&mut socket, &mut state, &mut tracking, request)
+                .await
+                .unwrap();
+            assert_eq!(
+                reply(&mut client).await,
+                json!({"id":id,"status":status,"trim":null})
+            );
+            let changed = updates.send_if_modified(|modes| modes.update(&state));
+            assert_eq!(changed, status == "sent");
+            if changed {
+                let key = if action == "setMute" { "mute" } else { "mono" };
+                expected[output][key] = json!(id < 8);
+                assert_eq!(reply(&mut observer).await, expected);
+            }
+        }
+        assert_eq!(
+            frames,
+            [
+                vec![4, 4, 0, 10, 0, 1, 1],
+                vec![0x13, 0x9a, 0, 0, 0, 1, 1],
+                vec![4, 4, 0, 10, 0, 1, 0],
+                vec![0x13, 0x9a, 0, 0, 0, 1, 0],
+            ]
+        );
+        tracking.event(&mut state, &[4, 4, 0, 10, 1]);
+        assert!(updates.send_if_modified(|modes| modes.update(&state)));
+        expected["headphones1"]["mute"] = json!(true);
+        assert_eq!(reply(&mut observer).await, expected);
+        observer
+            .send(Message::text(
+                r#"{"id":8,"action":"setMute","output":"line12","enabled":false}"#,
+            ))
+            .await
+            .unwrap();
+        assert!(!matches!(
+            timeout(WRITE_TIMEOUT, observer.next()).await.unwrap(),
+            Some(Ok(Message::Text(_)))
+        ));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn upgrade_requires_safe_headers() {
+        let (url, _rx, _, _) = server().await;
+        for path in ["", "/watch", "/modes"] {
+            for host in ["evil.example:8280", "localhost:8280"] {
+                let mut req = format!("{url}{path}").into_client_request().unwrap();
+                req.headers_mut().insert("Host", host.parse().unwrap());
+                if host == "localhost:8280" {
+                    req.headers_mut()
+                        .insert("Origin", "http://localhost:8280".parse().unwrap());
+                }
+                assert!(
+                    matches!(connect_async(req).await, Err(Error::Http(r)) if r.status() == 403)
+                );
+            }
         }
     }
 
@@ -307,28 +485,28 @@ mod tests {
             latest_target(rx.recv().await.unwrap(), &mut rx, &mut deferred);
         assert!(matches!(
             (source, volume),
-            (OutputSource::Headphones2, Volume::Absolute(-60))
+            (OutputSource::Headphones2, Operation::Absolute(-60))
         ));
         let (source, volume, next) = deferred.unwrap();
         assert!(matches!(
             (source, volume),
-            (OutputSource::Monitor, Volume::Relative(1))
+            (OutputSource::Monitor, Operation::Relative(1))
         ));
         let (source, volume, _hp) = rx.recv().await.unwrap();
         assert!(matches!(
             (source, volume),
-            (OutputSource::Headphones1, Volume::Relative(-1))
+            (OutputSource::Headphones1, Operation::Relative(-1))
         ));
         let (source, volume, _set) = rx.recv().await.unwrap();
         assert!(matches!(
             (source, volume),
-            (OutputSource::Line34, Volume::Absolute(-42))
+            (OutputSource::Line34, Operation::Absolute(-42))
         ));
         let mut pending = Vec::new();
         for (expected, _, _) in LINE_PAIRS {
             let (source, volume, reply) = rx.recv().await.unwrap();
             assert_eq!(source, expected);
-            assert!(matches!(volume, Volume::Relative(2)));
+            assert!(matches!(volume, Operation::Relative(2)));
             pending.push(reply);
         }
         drop(next);
@@ -367,6 +545,9 @@ mod tests {
         for frame in [
             Message::binary(vec![1]),
             Message::text("{"),
+            Message::text(r#"{"id":1,"action":"setMute","output":"line12","enabled":1}"#),
+            Message::text(r#"{"id":1,"action":"setMono","output":"monitors12","db":0}"#),
+            Message::text(r#"{"id":1,"action":"setMute","output":"line12","enabled":true,"db":0}"#),
             Message::text(r#"{"id":1,"action":{"set":null},"output":"monitors12","db":0}"#),
             Message::text("[1,\"set\",\"monitors12\",0]"),
             Message::text(r#"{"action":"set","output":"monitors12","db":0}"#),

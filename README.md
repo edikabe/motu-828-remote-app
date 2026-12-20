@@ -84,7 +84,7 @@ Le serveur refuse tout en-tête `Origin` et exige `Host: localhost:8280` ou `Hos
 
 ### Piloter le volume par WebSocket
 
-Le même processus `serve` accepte aussi `ws://127.0.0.1:8280/ws`. Une connexion cliente suffit pour les sept sorties. REST et WebSocket partagent la file de commandes, l’estimation du volume et la connexion vers CueMix. Les restrictions `Host` et `Origin` restent en vigueur : utilisez un client natif sans en-tête `Origin`, pas une page web.
+Le même processus `serve` accepte aussi `ws://127.0.0.1:8280/ws`. Une connexion cliente suffit pour les huit sorties. REST et WebSocket partagent la file de commandes, l’estimation du volume et la connexion vers CueMix. Les restrictions `Host` et `Origin` restent en vigueur : utilisez un client natif sans en-tête `Origin`, pas une page web.
 
 Envoyez un objet JSON par message texte. Choisissez un `id` entier non négatif distinct par commande en attente. Il permet de reconnaître la réponse du serveur, pas de corréler une écriture avec un événement matériel.
 
@@ -105,15 +105,21 @@ Le serveur traite jusqu’à 32 demandes en vol par connexion et répond dans l�
 
 Les réponses sur `/ws` sont destinées au demandeur. Une réponse `sent` ne confirme pas le volume matériel.
 
+### Piloter et observer MUTE et MONO
+
+Sur `/ws`, envoyez `{"id":3,"action":"setMute","output":"headphones1","enabled":true}` pour l’une des huit sorties ou `{"id":4,"action":"setMono","output":"monitors12","enabled":false}` pour le monitoring uniquement. Réponse : `{"id":3,"status":"sent","trim":null}`. Aucune écriture au démarrage, ni si la valeur correspond déjà à l’état courant, éventuellement estimé (`unchanged`), inconnue (`unknown_state`), le mode indisponible (`unsupported`) ou la demande invalide (`invalid_payload`).
+
+`/ws/modes` est en lecture seule, avec les mêmes restrictions `Host` et `Origin`. À la connexion puis à chaque changement, il publie les huit sorties, chacune sous la forme `"monitors12":{"mute":true,"mono":false}`. Un état inconnu vaut `null`, tout comme `mono` hors monitoring. CueMix ne renvoie pas toujours les écritures à l’émetteur. Après un envoi réussi (`sent`), le serveur publie donc la valeur demandée comme estimation et l’utilise pour la commande suivante. Les événements CueMix ultérieurs font foi. Un mute estimé n’est pas une confirmation matérielle.
+
 ### Observer les volumes sur dix connexions
 
 Avec le serveur lancé, exécutez `mise run ws:watch` dans un autre terminal. Le client ouvre dix connexions en lecture seule à `ws://127.0.0.1:8280/ws/watch`. Il affiche une ligne par message, sans modifier le volume. Changez un réglage dans CueMix ou via REST ou WebSocket. Arrêtez le client avec Ctrl-C.
 
 ```text
-[WS 01] {"monitors12":-42,"headphones1":null,"headphones2":-61,"line34":-45,"line56":-30,"line78":null,"line910":-50}
+[WS 01] {"monitors12":-42,"headphones1":null,"headphones2":-61,"line34":-45,"line56":-30,"line78":null,"line910":-50,"line12":null}
 ```
 
-Chaque connexion reçoit immédiatement les sept volumes en dB, puis les changements des valeurs publiées. Une sortie reste à `null` jusqu’à sa première valeur cohérente. Si ses canaux divergent ensuite, `/ws/watch` conserve la dernière valeur cohérente sans bloquer les autres sorties. Cette valeur peut donc devenir obsolète ; les commandes relatives sont refusées tant que les canaux divergent. Après une commande, la valeur est estimée. En rafale, un observateur lent peut manquer des valeurs intermédiaires. Les dix connexions partagent toujours la seule connexion du serveur à CueMix.
+Chaque connexion reçoit immédiatement les huit volumes en dB, puis les changements des valeurs publiées. Une sortie reste à `null` jusqu’à sa première valeur cohérente. Si ses canaux divergent ensuite, `/ws/watch` conserve la dernière valeur cohérente sans bloquer les autres sorties. Cette valeur peut donc devenir obsolète ; les commandes relatives sont refusées tant que les canaux divergent. Après une commande, la valeur est estimée. En rafale, un observateur lent peut manquer des valeurs intermédiaires. Les dix connexions partagent toujours la seule connexion du serveur à CueMix.
 
 ### Journaux du serveur
 
