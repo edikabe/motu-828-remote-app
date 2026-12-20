@@ -11,6 +11,28 @@
 
 Ce projet vise à développer une télécommande déportée pour la MOTU 828 récente (modèle 2024, et non l’ancien modèle). L’objectif à terme est de contrôler la carte son à travers le réseau.
 
+<p align="center">
+  <img src="../terminal.webp" width="680" alt="828 Remote dans le terminal : PHONES #2 à −18 dB, vumètres stéréo actifs, MUTE désactivé">
+</p>
+
+## Le rôle de 828 Remote
+
+Lancez `828-remote` pour piloter la 828 au clavier, ou `828-remote serve` pour que le [contrôleur 3D local](https://github.com/edikabe/motu-828-physical-remote) puisse envoyer des commandes et recevoir les changements de réglage. Les deux modes communiquent avec CueMix 5. Le serveur écoute uniquement sur `127.0.0.1:8280`.
+
+```mermaid
+flowchart LR
+    ui["Contrôleur 3D local"] <--> relay["Relais Node.js"]
+    relay <-->|WebSocket| api
+    clients["Clients API locaux"] <-->|REST / WebSocket| api
+    subgraph remote["828 Remote · Rust"]
+        tui["Terminal"]
+        api["serve"]
+    end
+    tui <--> cue["CueMix 5"]
+    api <--> cue
+    cue <--> motu["MOTU 828"]
+```
+
 ## Remerciements
 
 Un grand merci au projet communautaire [CueMix-Bridge](https://github.com/RadekPilich/CueMix-Bridge), dont l’analyse du code a fourni des informations précieuses sur le protocole CueMix et le format des messages. CueMix-Bridge est un projet non officiel et MOTU ne documente ni ne garantit ce protocole. Voir les [notes sur le protocole CueMix 5](cuemix-protocol.md) pour les détails techniques et les limites.

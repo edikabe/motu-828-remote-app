@@ -11,6 +11,28 @@
 
 This project aims to build a remote control for the recent (2024) MOTU 828, not the older model. The long-term goal is to control the audio interface over a network.
 
+<p align="center">
+  <img src="docs/terminal.webp" width="680" alt="828 Remote in the terminal: PHONES #2 at −18 dB, stereo meters active, mute off">
+</p>
+
+## How 828 Remote fits in
+
+Run `828-remote` to control the 828 from the terminal, or `828-remote serve` to let the [local 3D controller](https://github.com/edikabe/motu-828-physical-remote) send commands and receive updates. Both modes talk to CueMix 5. The server listens only on `127.0.0.1:8280`.
+
+```mermaid
+flowchart LR
+    ui["Local 3D controller"] <--> relay["Node.js relay"]
+    relay <-->|WebSocket| api
+    clients["Local API clients"] <-->|REST / WebSocket| api
+    subgraph remote["828 Remote · Rust"]
+        tui["Terminal"]
+        api["serve"]
+    end
+    tui <--> cue["CueMix 5"]
+    api <--> cue
+    cue <--> motu["MOTU 828"]
+```
+
 ## Acknowledgements
 
 A big thank-you to the community project [CueMix-Bridge](https://github.com/RadekPilich/CueMix-Bridge). Its code provided valuable information about the CueMix protocol and message formats. CueMix-Bridge is unofficial, and MOTU does not document or guarantee this protocol. See the [CueMix 5 protocol notes](docs/en/cuemix-protocol.md) for technical details and limitations.
