@@ -1,9 +1,26 @@
 use std::{
     f64::consts::PI,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicI8, Ordering},
 };
 
 static PANEL_TRANSITION: AtomicBool = AtomicBool::new(false);
+
+const METER_FLOOR_DB: i16 = -60;
+static METER_CEILING_DB: AtomicI8 = AtomicI8::new(0);
+
+/// Moves the level at which the VU is full, between 0 and −40 dB. Kept for the session only.
+pub fn adjust_meter_ceiling(delta: i8) {
+    let next = shifted_ceiling(METER_CEILING_DB.load(Ordering::Relaxed), delta);
+    METER_CEILING_DB.store(next, Ordering::Relaxed);
+}
+
+fn shifted_ceiling(current: i8, delta: i8) -> i8 {
+    current.saturating_add(delta).clamp(-40, 0)
+}
+
+fn meter_ceiling() -> i16 {
+    i16::from(METER_CEILING_DB.load(Ordering::Relaxed))
+}
 
 pub fn set_panel_transition(active: bool) {
     PANEL_TRANSITION.store(active, Ordering::Relaxed);
@@ -17,7 +34,7 @@ use crate::{
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Direction as LayoutDirection, Layout, Rect},
-    style::{Modifier, Style},
+    style::{Color, Modifier, Style},
     symbols::Marker,
     text::{Line, Span},
     widgets::{
@@ -520,17 +537,22 @@ fn draw_vertical_meter(
         Rect::new(area.x, area.y, area.width, 1),
     );
 
+    let ceiling = meter_ceiling();
     let positions = meter
         .unwrap_or([u8::MAX; 2])
-        .map(|level| meter_position(level, trim));
+        .map(|level| meter_position(level, trim, ceiling));
     for row in 0..track_height {
-        let tick_label = DB_SCALE
+        let tick_label = [0, 12, 24, 48]
             .iter()
-            .find(|(_, _, position)| {
-                (100 - usize::from(*position)) * (track_height - 1) / 100 == row
+            .find(|drop| {
+                let position = (100 * (60 - **drop) / (60 + ceiling)).clamp(0, 100) as usize;
+                (100 - position) * (track_height - 1) / 100 == row
             })
-            .map_or("", |(label, _, _)| *label);
+            .map_or(String::new(), |drop| format!("{}", ceiling - drop));
         let row_from_bottom = track_height - 1 - row;
+        let row_db = METER_FLOOR_DB
+            + ((row_from_bottom as i16 + 1) * (ceiling - METER_FLOOR_DB)) / track_height as i16;
+        let fill_color = meter_color(row_db, ceiling, colors.accent);
         let left_fill = meter_fill_eighths(positions[0], track_height, row_from_bottom);
         let right_fill = meter_fill_eighths(positions[1], track_height, row_from_bottom);
         let left_glyph = VERTICAL_METER_GLYPHS[usize::from(left_fill)];
@@ -546,7 +568,7 @@ fn draw_vertical_meter(
             Span::styled(
                 left,
                 Style::default().fg(if left_fill > 0 {
-                    colors.accent
+                    fill_color
                 } else {
                     colors.border
                 }),
@@ -555,7 +577,7 @@ fn draw_vertical_meter(
             Span::styled(
                 right,
                 Style::default().fg(if right_fill > 0 {
-                    colors.accent
+                    fill_color
                 } else {
                     colors.border
                 }),
@@ -570,43 +592,36 @@ fn draw_vertical_meter(
     }
 }
 
-/// Estimates the output level: CueMix meters before the output volume, at 2 raw steps per dB
+/// Estimates the output level in dB: CueMix meters before the output volume, at 2 raw steps per dB
 /// (calibrated on PHONES #2 only, see docs/en/cuemix-protocol.md). Unknown volume leaves the meter dark.
-fn meter_position(level: u8, trim: Option<u8>) -> usize {
-    let Some(trim) = trim.filter(|_| level != u8::MAX) else {
-        return 0;
-    };
-    let db = ((20 - i16::from(level)) / 2).min(0) - i16::from(trim);
-    usize::from(meter_percent_to_position((db + 100).clamp(0, 100) as u8))
+fn meter_db(level: u8, trim: Option<u8>) -> Option<i16> {
+    let trim = trim.filter(|_| level != u8::MAX)?;
+    Some(((20 - i16::from(level)) / 2).min(0) - i16::from(trim))
+}
+
+/// Position 0–100 on a linear scale from −60 dB to the chosen ceiling.
+fn meter_position(level: u8, trim: Option<u8>, ceiling: i16) -> usize {
+    let span = i32::from(ceiling - METER_FLOOR_DB);
+    meter_db(level, trim).map_or(0, |db| {
+        ((i32::from(db - METER_FLOOR_DB) * 100) / span).clamp(0, 100) as usize
+    })
+}
+
+/// Green, then orange 18 dB below the ceiling and red 6 dB below it, like the web prototype.
+fn meter_color(row_db: i16, ceiling: i16, accent: Color) -> Color {
+    if row_db > ceiling - 6 {
+        Color::Rgb(255, 81, 72)
+    } else if row_db > ceiling - 18 {
+        Color::Rgb(255, 176, 46)
+    } else {
+        accent
+    }
 }
 
 const VERTICAL_METER_GLYPHS: [char; 9] = ['·', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
-// shortcut: compress values below −48 dB to favor active levels, retune if scale fidelity becomes important
-const DB_SCALE: [(&str, i16, u8); 5] = [
-    ("−∞", -100, 0),
-    ("-48", -48, 18),
-    ("-24", -24, 54),
-    ("-12", -12, 78),
-    ("0", 0, 100),
-];
-
 fn meter_fill_eighths(position: usize, track_height: usize, row_from_bottom: usize) -> u8 {
     let total = position * track_height * 8 / 100;
     total.saturating_sub(row_from_bottom * 8).min(8) as u8
-}
-
-fn meter_percent_to_position(percent: u8) -> u8 {
-    let db = i16::from(percent.min(100)) - 100;
-    for pair in DB_SCALE.windows(2) {
-        let (_, lower_db, lower_position) = pair[0];
-        let (_, upper_db, upper_position) = pair[1];
-        if db <= upper_db {
-            let distance = i16::from(upper_position - lower_position);
-            let span = upper_db - lower_db;
-            return (i16::from(lower_position) + (db - lower_db) * distance / span) as u8;
-        }
-    }
-    100
 }
 
 fn volume_arc_progress(trim: Option<u8>) -> Option<f64> {
@@ -1246,24 +1261,32 @@ mod tests {
 
     #[test]
     fn meter_estimates_the_output_level_from_the_volume() {
-        assert_eq!(meter_position(u8::MAX, Some(20)), 0);
-        assert_eq!(meter_position(47, None), 0);
-        let louder = meter_position(47, Some(20));
+        assert_eq!(meter_db(u8::MAX, Some(20)), None);
+        assert_eq!(meter_db(47, None), None);
         // 12 raw steps are 6 dB, and the output volume subtracts its attenuation.
-        assert!(meter_position(59, Some(20)) < louder);
-        assert!(meter_position(47, Some(26)) < louder);
-        assert_eq!(meter_position(0, Some(0)), 100);
+        assert_eq!(
+            meter_db(59, Some(20)),
+            Some(meter_db(47, Some(20)).unwrap() - 6)
+        );
+        assert_eq!(
+            meter_db(47, Some(26)),
+            Some(meter_db(47, Some(20)).unwrap() - 6)
+        );
+        assert_eq!(meter_db(0, Some(0)), Some(0));
     }
 
     #[test]
-    fn meter_decibels_use_the_non_linear_front_panel_ticks() {
-        assert_eq!(meter_percent_to_position(0), 0);
-        assert_eq!(meter_percent_to_position(52), 18);
-        assert_eq!(meter_percent_to_position(76), 54);
-        assert_eq!(meter_percent_to_position(88), 78);
-        assert_eq!(meter_percent_to_position(100), 100);
-        assert_eq!(meter_percent_to_position(75), 52);
-        assert_ne!(meter_fill_eighths(50, 7, 3), meter_fill_eighths(52, 7, 3));
+    fn meter_scale_and_colors_follow_the_ceiling() {
+        assert_eq!(meter_position(0, Some(0), 0), 100);
+        assert_eq!(meter_position(u8::MAX, Some(0), 0), 0);
+        assert!(meter_position(47, Some(20), -20) > meter_position(47, Some(20), 0));
+        let accent = Color::Cyan;
+        assert_eq!(meter_color(-30, 0, accent), accent);
+        assert_eq!(meter_color(-12, 0, accent), Color::Rgb(255, 176, 46));
+        assert_eq!(meter_color(-3, 0, accent), Color::Rgb(255, 81, 72));
+        assert_eq!(meter_color(-24, -20, accent), Color::Rgb(255, 81, 72));
+        assert_eq!(shifted_ceiling(-39, -5), -40);
+        assert_eq!(shifted_ceiling(-1, 5), 0);
     }
 
     #[test]
@@ -1284,7 +1307,7 @@ mod tests {
         assert!(text.contains("  dB  L"));
         assert!(!text.contains("ENTRÉE"));
         assert!(!text.contains("SORTIE"));
-        for label in ["−∞", "-48", "-24", "-12", "0"] {
+        for label in ["0", "-12", "-24", "-48"] {
             assert!(text.contains(label), "missing dB tick {label}");
         }
         let blocks_per_row = rows

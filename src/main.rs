@@ -65,6 +65,8 @@ fn decode_key(code: KeyCode, modifiers: KeyModifiers, source: OutputSource) -> O
         }
         KeyCode::Char('o' | 'O') => Some(KeyInput::Command(ControlCommand::ToggleMono(source))),
         KeyCode::Char('t' | 'T') => Some(KeyInput::OpenThemePicker),
+        KeyCode::Char('[') => Some(KeyInput::MeterCeiling(-1)),
+        KeyCode::Char(']') => Some(KeyInput::MeterCeiling(1)),
         KeyCode::Char('q') | KeyCode::Esc => Some(KeyInput::Quit),
         _ => None,
     }
@@ -74,6 +76,7 @@ enum KeyInput {
     Command(ControlCommand),
     SelectSource(OutputSource),
     OpenThemePicker,
+    MeterCeiling(i8),
     Quit,
 }
 
@@ -288,16 +291,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 }
                 let help = match locale {
                     locale::Locale::En => {
-                        "Usage: remote-828 [--host HOST] [--port PORT] [--serial SERIAL] [interactive|trace [--raw|--events]|up|down|mute|unmute|toggle-mono]\nNo command starts interactive mode and the last selected panel is restored ({MONITOR} by default). `trace` passively prints raw WebSocket frames; `trace --events` shows five-byte parameter-event candidates, including unknown IDs. ←/→ changes panel; Space opens the panel list; ↑/↓ adjusts volume; Shift+↑/↓: ±3 dB; m toggles mute when state is known; o toggles {MONITOR} mono; t previews color themes (arrows browse, Enter applies, Esc cancels); q/Esc quits.\nDefaults: {HOST}:{PORT}/{SERIAL}\nEnvironment: MOTU_HOST, MOTU_PORT, MOTU_SERIAL (CLI options override these); MOTU_WS_URL overrides the full URL"
+                        "Usage: remote-828 [--host HOST] [--port PORT] [--serial SERIAL] [interactive|trace [--raw|--events]|up|down|mute|unmute|toggle-mono]\nNo command starts interactive mode and the last selected panel is restored ({MONITOR} by default). `trace` passively prints raw WebSocket frames; `trace --events` shows five-byte parameter-event candidates, including unknown IDs. ←/→ changes panel; Space opens the panel list; ↑/↓ adjusts volume; Shift+↑/↓: ±3 dB; m toggles mute when state is known; o toggles {MONITOR} mono; t previews color themes (arrows browse, Enter applies, Esc cancels); [ and ] lower or raise the level at which the meter is full; q/Esc quits.\nDefaults: {HOST}:{PORT}/{SERIAL}\nEnvironment: MOTU_HOST, MOTU_PORT, MOTU_SERIAL (CLI options override these); MOTU_WS_URL overrides the full URL"
                     }
                     locale::Locale::Fr => {
-                        "Utilisation : remote-828 [--host HÔTE] [--port PORT] [--serial SÉRIE] [interactive|trace [--raw|--events]|up|down|mute|unmute|toggle-mono]\nSans commande, l’application démarre en mode interactif et restaure le dernier panneau sélectionné ({MONITOR} par défaut). `trace` affiche les trames WebSocket brutes ; `trace --events` affiche les événements candidats de cinq octets, y compris les identifiants inconnus. ←/→ change de panneau ; Espace ouvre la liste ; ↑/↓ règle le volume ; Maj+↑/↓ : ±3 dB ; m active/désactive le muet si l’état est connu ; o active/désactive le mono de {MONITOR} ; t prévisualise les thèmes (flèches pour parcourir, Entrée valide, Échap annule) ; q/Échap quitte.\nValeurs par défaut : {HOST}:{PORT}/{SERIAL}\nVariables d’environnement : MOTU_HOST, MOTU_PORT, MOTU_SERIAL (options CLI prioritaires) ; MOTU_WS_URL remplace l’adresse complète"
+                        "Utilisation : remote-828 [--host HÔTE] [--port PORT] [--serial SÉRIE] [interactive|trace [--raw|--events]|up|down|mute|unmute|toggle-mono]\nSans commande, l’application démarre en mode interactif et restaure le dernier panneau sélectionné ({MONITOR} par défaut). `trace` affiche les trames WebSocket brutes ; `trace --events` affiche les événements candidats de cinq octets, y compris les identifiants inconnus. ←/→ change de panneau ; Espace ouvre la liste ; ↑/↓ règle le volume ; Maj+↑/↓ : ±3 dB ; m active/désactive le muet si l’état est connu ; o active/désactive le mono de {MONITOR} ; t prévisualise les thèmes (flèches pour parcourir, Entrée valide, Échap annule) ; [ et ] règlent le niveau où le vumètre est plein ; q/Échap quitte.\nValeurs par défaut : {HOST}:{PORT}/{SERIAL}\nVariables d’environnement : MOTU_HOST, MOTU_PORT, MOTU_SERIAL (options CLI prioritaires) ; MOTU_WS_URL remplace l’adresse complète"
                     }
                     locale::Locale::Es => {
-                        "Uso: remote-828 [--host HOST] [--port PUERTO] [--serial SERIE] [interactive|trace [--raw|--events]|up|down|mute|unmute|toggle-mono]\nSin comando se inicia el modo interactivo y se restaura el último panel seleccionado ({MONITOR} por defecto). `trace` muestra tramas WebSocket sin procesar; `trace --events` muestra eventos candidatos de cinco bytes, incluidos identificadores desconocidos. ←/→ cambia de panel; Espacio abre la lista; ↑/↓ ajusta el volumen; Mayús+↑/↓: ±3 dB; m alterna el silencio si se conoce el estado; o alterna mono en {MONITOR}; t previsualiza temas (flechas para recorrer, Intro aplica, Esc cancela); q/Esc sale.\nValores predeterminados: {HOST}:{PORT}/{SERIAL}\nEntorno: MOTU_HOST, MOTU_PORT, MOTU_SERIAL (las opciones CLI tienen prioridad); MOTU_WS_URL reemplaza la URL completa"
+                        "Uso: remote-828 [--host HOST] [--port PUERTO] [--serial SERIE] [interactive|trace [--raw|--events]|up|down|mute|unmute|toggle-mono]\nSin comando se inicia el modo interactivo y se restaura el último panel seleccionado ({MONITOR} por defecto). `trace` muestra tramas WebSocket sin procesar; `trace --events` muestra eventos candidatos de cinco bytes, incluidos identificadores desconocidos. ←/→ cambia de panel; Espacio abre la lista; ↑/↓ ajusta el volumen; Mayús+↑/↓: ±3 dB; m alterna el silencio si se conoce el estado; o alterna mono en {MONITOR}; t previsualiza temas (flechas para recorrer, Intro aplica, Esc cancela); [ y ] ajustan el nivel con el que el vúmetro está lleno; q/Esc sale.\nValores predeterminados: {HOST}:{PORT}/{SERIAL}\nEntorno: MOTU_HOST, MOTU_PORT, MOTU_SERIAL (las opciones CLI tienen prioridad); MOTU_WS_URL reemplaza la URL completa"
                     }
                     locale::Locale::De => {
-                        "Verwendung: remote-828 [--host HOST] [--port PORT] [--serial SERIENNUMMER] [interactive|trace [--raw|--events]|up|down|mute|unmute|toggle-mono]\nOhne Befehl startet der interaktive Modus und stellt den zuletzt gewählten Ausgang wieder her ({MONITOR} als Vorgabe). `trace` gibt rohe WebSocket-Frames aus; `trace --events` zeigt fünf Byte lange Parameter-Ereigniskandidaten einschließlich unbekannter IDs. ←/→ wechselt den Ausgang; Leertaste öffnet die Ausgangsliste; ↑/↓ regelt die Lautstärke; Umschalt+↑/↓: ±3 dB; m schaltet Stummschaltung um, falls der Status bekannt ist; o schaltet Mono für {MONITOR} um; t zeigt Farbthemen als Vorschau (Pfeile wählen, Enter übernimmt, Esc bricht ab); q/Esc beendet.\nVorgaben: {HOST}:{PORT}/{SERIAL}\nUmgebung: MOTU_HOST, MOTU_PORT, MOTU_SERIAL (CLI-Optionen haben Vorrang); MOTU_WS_URL ersetzt die vollständige URL"
+                        "Verwendung: remote-828 [--host HOST] [--port PORT] [--serial SERIENNUMMER] [interactive|trace [--raw|--events]|up|down|mute|unmute|toggle-mono]\nOhne Befehl startet der interaktive Modus und stellt den zuletzt gewählten Ausgang wieder her ({MONITOR} als Vorgabe). `trace` gibt rohe WebSocket-Frames aus; `trace --events` zeigt fünf Byte lange Parameter-Ereigniskandidaten einschließlich unbekannter IDs. ←/→ wechselt den Ausgang; Leertaste öffnet die Ausgangsliste; ↑/↓ regelt die Lautstärke; Umschalt+↑/↓: ±3 dB; m schaltet Stummschaltung um, falls der Status bekannt ist; o schaltet Mono für {MONITOR} um; t zeigt Farbthemen als Vorschau (Pfeile wählen, Enter übernimmt, Esc bricht ab); [ und ] stellen den Pegel ein, bei dem die Anzeige voll ist; q/Esc beendet.\nVorgaben: {HOST}:{PORT}/{SERIAL}\nUmgebung: MOTU_HOST, MOTU_PORT, MOTU_SERIAL (CLI-Optionen haben Vorrang); MOTU_WS_URL ersetzt die vollständige URL"
                     }
                 };
                 let commands = match locale {
@@ -1018,6 +1021,18 @@ where
                                                 Some((picker_open, picker_source, picker_enabled)),
                                                 selected_theme,
                                                 Some(theme_choice),
+                                            )?;
+                                        }
+                                        Some(KeyInput::MeterCeiling(delta)) => {
+                                            ui::adjust_meter_ceiling(delta);
+                                            draw_tui(
+                                                &mut terminal,
+                                                &state,
+                                                selected_source,
+                                                notice.as_ref().map(|(message, _)| message.as_str()),
+                                                Some((picker_open, picker_source, picker_enabled)),
+                                                selected_theme,
+                                                None,
                                             )?;
                                         }
                                         Some(KeyInput::SelectSource(source)) => {
