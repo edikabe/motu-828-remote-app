@@ -36,7 +36,7 @@ Three isolated captures on the user's 828 found 132-byte binary frames beginning
 
 ### Level estimate (calibrated on PHONES #2 only)
 
-The `17 70` meter is taken **before** the output volume: moving PHONES #2 from −48 to −69 dB did not change the bytes. With a steady 1 kHz sine, the raw byte rose by exactly 12 per 6 dB of source level from +6 to −24 dB (35, 47, 59, 71, 83, 95), so one step is 0.5 dB. The TUI therefore draws `min(0, (20 − raw) / 2) − trim` dB on a linear scale from −60 dB to an adjustable ceiling (`[` / `]`, 0 to −40 dB, session only), coloured orange 18 dB and red 6 dB below that ceiling; the absolute anchor (raw 47 ≈ −13.5 dBFS) is approximate (±1 dB) and the same formula is applied to MONITORING and PHONES #1 without verification. The meter stays dark when the volume is unknown. See also `docs/meter-calibration.md` in motu-828-physical-remote.
+The `17 70` meter is taken **before** the output volume: moving PHONES #2 from −48 to −69 dB did not change the bytes. With a steady 1 kHz sine, the raw byte rose by exactly 12 per 6 dB of source level from +6 to −24 dB (35, 47, 59, 71, 83, 95), so one step is 0.5 dB. The TUI therefore draws `min(0, (20 − raw) / 2) − trim` dB on a linear scale from −60 dB to an adjustable ceiling (`-` / `+`, 0 to −40 dB, session only), coloured orange 18 dB and red 6 dB below that ceiling; the absolute anchor (raw 47 ≈ −13.5 dBFS) is approximate (±1 dB) and the same formula is applied to MONITORING and PHONES #1 without verification. The meter stays dark when the volume is unknown. See also `docs/meter-calibration.md` in motu-828-physical-remote.
 
 ## Parameters currently used
 

@@ -542,13 +542,15 @@ fn draw_vertical_meter(
         .unwrap_or([u8::MAX; 2])
         .map(|level| meter_position(level, trim, ceiling));
     for row in 0..track_height {
-        let tick_label = [0, 12, 24, 48]
+        let tick_label = [0, 12, 24, 36, 48]
             .iter()
-            .find(|drop| {
-                let position = (100 * (60 - **drop) / (60 + ceiling)).clamp(0, 100) as usize;
+            .map(|drop| ceiling - drop)
+            .filter(|db| *db >= METER_FLOOR_DB)
+            .find(|db| {
+                let position = ((db - METER_FLOOR_DB) * 100 / (ceiling - METER_FLOOR_DB)) as usize;
                 (100 - position) * (track_height - 1) / 100 == row
             })
-            .map_or(String::new(), |drop| format!("{}", ceiling - drop));
+            .map_or(String::new(), |db| db.to_string());
         let row_from_bottom = track_height - 1 - row;
         let row_db = METER_FLOOR_DB
             + ((row_from_bottom as i16 + 1) * (ceiling - METER_FLOOR_DB)) / track_height as i16;
@@ -813,6 +815,23 @@ fn command_legend(width: u16, source: OutputSource, locale: Locale) -> Vec<Line<
             .into_iter()
             .map(str::to_owned),
     );
+    if !source.is_line() {
+        let full = match locale {
+            Locale::Fr => "VU plein",
+            Locale::Es => "VU lleno",
+            Locale::De => "VU voll",
+            Locale::En => "VU full",
+        };
+        items.push(format!("[-/+] {full} à {} dB", meter_ceiling()).replace(
+            " à",
+            match locale {
+                Locale::Fr => " à",
+                Locale::Es => " en",
+                Locale::De => " bei",
+                Locale::En => " at",
+            },
+        ));
+    }
     items.push(format!("[Q] {quit}"));
 
     let max_width = usize::from(width.saturating_sub(2));
@@ -1163,7 +1182,7 @@ mod tests {
         }
         assert_eq!(
             command_legend(34, OutputSource::Monitor, Locale::Fr).len(),
-            4
+            6
         );
     }
 
