@@ -2,7 +2,10 @@
 
 **Langues :** [English](../../README.md) · Français · [Español](../es/README.md) · [Deutsch](../de/README.md)
 
-Pilotez les huit sorties de la MOTU 828 (2024) via CueMix 5, depuis le terminal ou un serveur local REST et WebSocket.
+828 Remote pilote les huit sorties de la MOTU 828 (2024) via CueMix 5. Elle fonctionne selon deux modes :
+
+- **Mode client** (`cargo run`) : une interface dans le terminal qui dialogue directement avec CueMix 5.
+- **Mode serveur** (`cargo run -- serve`) : un serveur local REST et WebSocket qui permet à d’autres programmes, comme le [contrôleur 3D](https://github.com/edikabe/motu-828-physical-remote), d’envoyer des commandes et de recevoir les changements.
 
 <p align="center">
   <img src="../terminal.webp" width="680" alt="828 Remote dans le terminal : PHONES #2 à −18 dB, vumètres stéréo actifs, MUTE désactivé">

@@ -2,7 +2,12 @@
 
 **Languages:** English · [Français](docs/fr/README.md) · [Español](docs/es/README.md) · [Deutsch](docs/de/README.md)
 
-Control eight outputs through CueMix 5 from a Rust terminal app or a local REST and WebSocket server. [Try the 3D controller in simulation](https://edikabe.github.io/motu-828-physical-remote/) without hardware.
+828 Remote controls the eight outputs of the MOTU 828 (2024) through CueMix 5. It runs in one of two modes:
+
+- **Client mode** (`cargo run`): a terminal interface that talks to CueMix 5 directly.
+- **Server mode** (`cargo run -- serve`): a local REST and WebSocket server that lets other programs, such as the [3D controller](https://github.com/edikabe/motu-828-physical-remote), send commands and receive updates.
+
+[Try the 3D controller in simulation](https://edikabe.github.io/motu-828-physical-remote/) without hardware.
 
 <p align="center">
   <img src="docs/terminal.webp" width="680" alt="828 Remote in the terminal: PHONES #2 at −18 dB, stereo meters active, mute off">
