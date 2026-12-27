@@ -109,16 +109,44 @@ Les journaux `REST`, `WS client`, `API` et `CueMix` vont sur la sortie d’erreu
 
 Même en `trace`, les journaux n’incluent ni l’URL CueMix, ni les en-têtes, ni les corps de requête bruts. Les écritures sont annoncées avant leur envoi et ne confirment pas leur réception par le matériel.
 
-### Lancer le serveur en arrière-plan avec launchd (macOS)
+<a id="launchd"></a>
 
-Définissez un numéro de série réel ou une URL CueMix complète, puis installez l’agent. Cette tâche compile aussi le binaire release et l’installe dans `~/.local/bin` :
+### Démarrage automatique avec launchd (macOS)
+
+Le LaunchAgent `com.remote-828.server` démarre **à l’ouverture de votre session graphique**, pas avant la connexion à macOS. Il lance `~/.local/bin/remote-828 serve` sans terminal, sans `sudo` et sans dépendre de Mise au démarrage. Il ne lance pas l’interface de CueMix 5. Si le service CueMix n’est pas prêt ou si sa connexion se ferme, `serve` sort en erreur et `launchd` réessaie. Les démarrages sont espacés d’au moins 30 secondes (`ThrottleInterval`), pas nécessairement 30 secondes après chaque panne.
+
+**Installation ou mise à jour** depuis la racine du dépôt, avec Mise, Rust et Python 3.9 ou ultérieur :
+
+1. Configurez la carte dans `mise.local.toml` (ignoré par Git). Si la section `[env]` existe, complétez-la au lieu de la dupliquer :
+
+   ```toml
+   [env]
+   MOTU_SERIAL = "VOTRE_SERIE"
+   ```
+
+2. Arrêtez tout serveur lancé manuellement avec Ctrl-C dans son terminal. Une seule instance peut écouter sur `127.0.0.1:8280`. Les clients se déconnectent brièvement pendant la bascule.
+3. Exécutez `mise run server:install`. Cette tâche compile le binaire optimisé, l’installe et démarre l’agent immédiatement. Relancez-la après un changement du code, du script ou de la configuration de la carte. Un simple `restart` ne recompile rien et ne relit pas `mise.local.toml`.
+
+La configuration est copiée en clair dans `~/Library/LaunchAgents/com.remote-828.server.plist` (permissions `0600`). Ne partagez pas ce fichier. Seules les variables `MOTU_SERIAL`, `MOTU_HOST`, `MOTU_PORT` et `MOTU_WS_URL` sont reprises. Une URL CueMix complète (`MOTU_WS_URL`) remplace les trois autres paramètres. `MOTU_PORT` concerne **CueMix**, pas l’API du serveur.
+
+**Vérifier sans modifier le son** :
 
 ```sh
-MOTU_SERIAL=VOTRE_SERIE mise run server:install
-# ou : MOTU_WS_URL='ws://127.0.0.1:1281/VOTRE_SERIE' mise run server:install
+mise run server:status
+lsof -nP -iTCP:8280 -sTCP:LISTEN
+tail -n 20 ~/Library/Logs/remote-828/server.err.log
 ```
 
-L’agent démarre aussitôt et sera chargé à la prochaine ouverture de session. Les variables `MOTU_*` présentes à l’installation sont enregistrées dans le plist ; relancez `server:install` pour les modifier. Gérez-le avec `mise run server:status`, `server:restart`, `server:stop`, `server:start` et `server:uninstall`. `stop` le désactive jusqu’à `start`. Les journaux sont dans `~/Library/Logs/remote-828/`. Le serveur ne redémarre pas automatiquement après une sortie en erreur : démarrez-le lorsque CueMix est prêt.
+Le PID de `remote-828` sur `127.0.0.1:8280` doit correspondre à celui de l’agent. Un agent chargé sans processus peut attendre une relance. Vérifiez alors la connexion de la carte, le service CueMix, le numéro de série et la disponibilité du port. Consultez aussi `~/Library/Logs/remote-828/server.log`. Dans le plugin Stream Deck, conservez `ws://127.0.0.1:8280` puis vérifiez l’indication **828 Remote en ligne** et la sortie affichée.
+
+| Tâche Mise | Effet |
+| --- | --- |
+| `mise run server:stop` | Arrête et désactive l’agent, y compris à la prochaine ouverture de session. |
+| `mise run server:start` | Réactive et démarre l’agent installé. |
+| `mise run server:restart` | Recharge l’agent avec le binaire et les paramètres installés. |
+| `mise run server:uninstall` | Arrête et supprime le plist. Le binaire, les journaux et `mise.local.toml` sont conservés. |
+
+Pour revenir temporairement à `cargo run -- serve`, utilisez `server:stop` avant de lancer la commande. Après Ctrl-C, utilisez `server:start`.
 
 ### Tester le volume avec Mise
 

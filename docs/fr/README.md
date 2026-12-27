@@ -24,7 +24,9 @@ Commencez à faible volume, casques retirés. **← →** changent de sortie, **
 
 ## Le rôle de 828 Remote
 
-Pour connecter le [contrôleur 3D local](https://github.com/edikabe/motu-828-physical-remote), lancez plutôt `cargo run -- serve`. Le serveur sans authentification doit rester sur `127.0.0.1:8280`.
+Pour connecter le [contrôleur 3D local](https://github.com/edikabe/motu-828-physical-remote), lancez plutôt `cargo run -- serve`. Le serveur sans authentification doit rester sur `127.0.0.1:8280`. [Démarrage automatique avec launchd sur macOS](server.md#launchd).
+
+Sur un Stream Deck 15 touches, installez [MOTU 828 Studio](https://github.com/edikabe/motu-828-streamdeck-remote). Le plugin se connecte directement au serveur local. [Notes de version (EN)](../../CHANGELOG.md).
 
 ```mermaid
 flowchart LR

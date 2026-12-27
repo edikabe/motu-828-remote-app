@@ -4,6 +4,28 @@ Open CueMix 5 and set `MOTU_SERIAL` to your device serial as in the [quick start
 
 The server listens on `127.0.0.1:8280` without authentication. Keep it on a trusted computer and do not expose it to the network. Requests with an `Origin` header are rejected. The [local 3D controller](https://github.com/edikabe/motu-828-physical-remote) uses a relay rather than connecting directly from the browser.
 
+<a id="launchd"></a>
+
+## Start at login with launchd (macOS)
+
+The per-user LaunchAgent `com.remote-828.server` runs `~/.local/bin/remote-828 serve` at graphical login, not before sign-in. It needs no terminal or `sudo` and does not open the CueMix 5 app. If the CueMix service is unavailable or disconnects, the server exits with an error. `launchd` retries, spacing launches at least 30 seconds apart.
+
+From the repository root, with Mise, Rust and Python 3.9+ installed, set `MOTU_SERIAL` in the `[env]` section of the Git-ignored `mise.local.toml`. Stop any manually started server with Ctrl+C to free port 8280. Then run:
+
+```sh
+mise run server:install
+mise run server:status
+lsof -nP -iTCP:8280 -sTCP:LISTEN
+```
+
+Installation builds the optimized binary and starts it immediately. Check that the PID matches the listener on `127.0.0.1:8280`. A loaded job with no PID may be waiting to retry. Check CueMix, the device serial and port availability, then inspect `server.log` and `server.err.log` under `~/Library/Logs/remote-828/`.
+
+Rerun `server:install` after code or configuration changes. The private file `~/Library/LaunchAgents/com.remote-828.server.plist` (mode `0600`) stores `MOTU_SERIAL`, `MOTU_HOST`, `MOTU_PORT` and `MOTU_WS_URL` when set, in plain text. Do not share it. The URL overrides the other connection settings. The port variable targets CueMix, not the local API.
+
+- `mise run server:stop` stops the job and disables it across logins. Use `mise run server:start` to enable it again.
+- `mise run server:restart` reloads the installed job without rebuilding or reading new settings from Mise.
+- `mise run server:uninstall` stops the job and deletes the plist, keeping the binary, logs and local configuration.
+
 ## Adjust the volume
 
 Start at low volume with headphones off. To lower MONITORING by 1 dB:

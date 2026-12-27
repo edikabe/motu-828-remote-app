@@ -24,7 +24,9 @@ Empieza a bajo volumen y sin los auriculares puestos. **← →** cambian de sal
 
 ## Cómo funciona 828 Remote
 
-Para conectar el [controlador 3D local](https://github.com/edikabe/motu-828-physical-remote), usa `cargo run -- serve`. El servidor no requiere autenticación y debe permanecer en `127.0.0.1:8280`.
+Para conectar el [controlador 3D local](https://github.com/edikabe/motu-828-physical-remote), usa `cargo run -- serve`. El servidor no requiere autenticación y debe permanecer en `127.0.0.1:8280`. En macOS, `mise run server:install` inicia el servidor ahora y al iniciar sesión. [Guía de launchd (EN)](../en/server.md#launchd).
+
+Para un Stream Deck de 15 teclas, instala [MOTU 828 Studio](https://github.com/edikabe/motu-828-streamdeck-remote). El complemento se conecta directamente al servidor local. [Notas de la versión (EN)](../../CHANGELOG.md).
 
 ```mermaid
 flowchart LR

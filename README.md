@@ -44,7 +44,9 @@ flowchart LR
 
 ## Local REST and WebSocket server
 
-Run `cargo run -- serve` instead of the terminal UI to connect the [local 3D controller](https://github.com/edikabe/motu-828-physical-remote). Keep the unauthenticated server on `127.0.0.1:8280`. [Server guide and API examples](docs/en/server.md).
+Run `cargo run -- serve` instead of the terminal UI to connect the [local 3D controller](https://github.com/edikabe/motu-828-physical-remote). Keep the unauthenticated server on `127.0.0.1:8280`. [Server guide and API examples](docs/en/server.md). [Start at login with launchd on macOS](docs/en/server.md#launchd).
+
+For a 15-key Stream Deck, install [MOTU 828 Studio](https://github.com/edikabe/motu-828-streamdeck-remote). It connects directly to the local server. [Release notes](CHANGELOG.md).
 
 ## What’s left
 

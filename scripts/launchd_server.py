@@ -28,6 +28,22 @@ def loaded() -> bool:
     return result.returncode == 0
 
 
+def status() -> None:
+    # `launchctl print` also dumps the environment, including MOTU_SERIAL.
+    # The unqualified list only returns PID, last exit status and label.
+    result = subprocess.run(
+        ["/bin/launchctl", "list"], check=True, stdout=subprocess.PIPE, text=True
+    )
+    for line in result.stdout.splitlines():
+        fields = line.split()
+        if len(fields) == 3 and fields[2] == LABEL:
+            pid, code, _ = fields
+            state = f"en cours (PID {pid})" if pid != "-" else "chargé, sans processus"
+            print(f"{TARGET} : {state} ; dernier code de sortie : {code}")
+            return
+    print(f"Agent arrêté : {TARGET}")
+
+
 def require_plist() -> None:
     if not PLIST.is_file():
         raise SystemExit(f"Agent non installé : {PLIST}")
@@ -56,6 +72,10 @@ def make_job(settings: dict[str, str]) -> dict:
         "Label": LABEL,
         "ProgramArguments": [str(BINARY), "serve"],
         "RunAtLoad": True,
+        # CueMix may not be ready at login. Retry failed starts and lost
+        # connections, but do not spin or restart after a successful exit.
+        "KeepAlive": {"SuccessfulExit": False},
+        "ThrottleInterval": 30,
         "StandardOutPath": str(LOG_DIR / "server.log"),
         "StandardErrorPath": str(LOG_DIR / "server.err.log"),
         "EnvironmentVariables": settings,
@@ -104,10 +124,7 @@ def main() -> None:
         start()
     elif command == "status":
         require_plist()
-        if loaded():
-            launchctl("print", TARGET)
-        else:
-            print(f"Agent arrêté : {TARGET}")
+        status()
     else:
         stop()
         PLIST.unlink(missing_ok=True)

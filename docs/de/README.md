@@ -24,7 +24,9 @@ Starte bei geringer Lautstärke mit abgesetzten Kopfhörern. **← →** wechsel
 
 ## Die Rolle von 828 Remote
 
-Für die [lokale 3D-Fernbedienung](https://github.com/edikabe/motu-828-physical-remote) starte stattdessen `cargo run -- serve`. Der Server hat keine Authentifizierung und muss auf `127.0.0.1:8280` bleiben.
+Für die [lokale 3D-Fernbedienung](https://github.com/edikabe/motu-828-physical-remote) starte stattdessen `cargo run -- serve`. Der Server hat keine Authentifizierung und muss auf `127.0.0.1:8280` bleiben. Unter macOS startet `mise run server:install` den Server jetzt und bei jeder Anmeldung. [Anleitung zu launchd (EN)](../en/server.md#launchd).
+
+Für ein Stream Deck mit 15 Tasten installiere [MOTU 828 Studio](https://github.com/edikabe/motu-828-streamdeck-remote). Das Plugin verbindet sich direkt mit dem lokalen Server. [Versionshinweise (EN)](../../CHANGELOG.md).
 
 ```mermaid
 flowchart LR
